@@ -5,6 +5,7 @@
  *   POST /api/chat                          { accountId, message }
  *   POST /api/disputes/:id/decision         { accountId, approved, reviewer, note }
  *   POST /api/reset                         { accountId }
+ *   POST /api/advance                       { accountId }  ingest the next metering day now
  *   WS   /agents/billing-account/:accountId live state stream (Agents SDK)
  */
 import { getAgentByName, routeAgentRequest } from "agents";
@@ -60,6 +61,10 @@ export default {
         const message = String(body.message ?? "").trim();
         if (!message) return json({ error: "message is required" }, 400);
         return json(await (await account(env, accountId)).chat(accountId, message));
+      }
+
+      if (url.pathname === "/api/advance") {
+        return json(await (await account(env, accountId)).advanceDay(accountId));
       }
 
       if (url.pathname === "/api/reset") {

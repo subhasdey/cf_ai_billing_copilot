@@ -57,6 +57,16 @@ td { padding: 3px 0; border-top: 1px solid var(--line); } td:last-child { text-a
 .memo { white-space: pre-wrap; font-size: 13px; background: var(--chip); padding: 8px 10px; border-radius: 8px; margin: 8px 0; }
 .approve { display: flex; gap: 8px; margin-top: 8px; }
 .approve .reject { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+.prov { font-size: 11px; margin-top: 6px; color: var(--muted); }
+.prov.ok { color: var(--ok); } .prov.warn { color: var(--warn); }
+.meter { position: relative; height: 10px; background: var(--chip); border-radius: 99px; margin: 10px 0 4px; }
+.meter .range { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 25%, transparent); border-radius: 99px; }
+.meter .sofar { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 99px; }
+.meter .proj, .meter .budget { position: absolute; top: -3px; bottom: -3px; width: 2px; }
+.meter .proj { background: var(--ink); }
+.meter .budget { background: var(--bad); }
+b.over { color: var(--bad); }
+button.small { font-size: 12px; padding: 4px 10px; margin-top: 8px; }
 .memory { padding-left: 18px; margin: 0; font-size: 13px; }
 .audit { list-style: none; padding: 0; margin: 0; font-size: 12px; }
 .audit li { padding: 4px 0; border-top: 1px solid var(--line); }

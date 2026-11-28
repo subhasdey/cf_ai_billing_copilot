@@ -25,6 +25,8 @@
 
   "vars": {
     // Credits at or below this amount (in cents) are auto-approved; above it, a finance reviewer must approve.
-    "AUTO_APPROVE_LIMIT_CENTS": "5000"
+    "AUTO_APPROVE_LIMIT_CENTS": "5000",
+    // Demo speed for the metering scheduler: one simulated day of usage every N seconds.
+    "METER_TICK_SECONDS": "45"
   }
 }

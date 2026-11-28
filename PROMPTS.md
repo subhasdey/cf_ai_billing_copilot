@@ -33,6 +33,36 @@ I built this with AI-assisted coding, using **Claude Code** (Anthropic, model Cl
 
 After that, the assistant tested against the live Llama 3.3 and found two prompt issues: it echoed the literal word "ACTION TAKEN", and it ignored a user's self-introduction and repeated the bill. The answer prompt was tightened for both. The app was then deployed and checked end to end on workers.dev, including the WebSocket over `wss`.
 
+**Prompt 5**
+> yes *(asked the assistant to walk through the demo's suggested questions against the live site)*
+
+**Prompt 6**
+> can you see how to do this *[pasted the assignment requirements again]*
+
+The assistant mapped each requirement to the implementation.
+
+**Prompt 7**
+> how do you rate ?
+
+The assistant gave a candid assessment, about 8/10. Weaknesses: thin prompt history, no auth, seeded data, non-streaming replies, and the prompt-only control on numbers.
+
+**Prompt 8**
+> Can you increase the complexity ?
+
+The assistant chose depth that fits a billing platform, not feature count:
+- **Numeric grounding guardrail** (`src/guardrail.ts`): turns "use only numbers from FACTS" from a prompt request into an enforced control, with regenerate-then-fixed-fallback and audit logging.
+- **Copilot tools**: forecast, plan comparison (what-if) and budgets, all computed by the engine.
+- **Pricing complexity**: an Enterprise plan with graduated tiers, a usage discount and a minimum-commit true-up.
+- **Agents SDK scheduler**: recurring metering ingestion, plus proactive budget alerts that are idempotent per period.
+- **LLM eval suite** (`evals/run.mjs`): 10 golden conversations checking routing, grounding and content.
+
+Evals and manual review caught an attribution error. The plan comparison cited the issued $168.93 invoice instead of the like-for-like $95.11, and it passed the guardrail because the number does exist in FACTS. The tool output was reworded to be unambiguous, and the limitation is documented in the README.
+
+**Prompt 9** (mid-build)
+> can you also add read.me with details
+
+The README was rewritten as full documentation: problem, capabilities, architecture and request lifecycle, design principles, feature deep dives, demo script, testing and evals, API reference, data model and roadmap.
+
 The full raw transcript of the Claude Code session is available on request.
 
 ## 3. Runtime prompts (sent to Llama 3.3 by the app)
@@ -40,29 +70,38 @@ The full raw transcript of the Claude Code session is available on request.
 ### Intent router (`src/account.ts`, JSON mode)
 ```
 You route messages for a cloud billing support assistant. Classify the user's latest message.
-- explain_bill: questions about charges, totals, usage, why a bill changed, pricing.
+- explain_bill: questions about past invoices, charges, usage, why a bill changed, pricing.
 - open_dispute: the user disputes a charge, asks for a refund/credit, says they were overcharged or double-billed, or agrees to open a dispute you offered.
 - dispute_status: asks about an existing dispute, credit, or refund.
+- forecast: asks what the current month (2026-11) will cost, month-to-date spend, or a projection.
+- compare_plans: asks whether another plan (e.g. Enterprise) would be cheaper, or what-if pricing.
+- set_budget: asks to set a budget, spending limit or alert. Put the amount in dollars in amount_dollars.
 - other: anything else.
 Valid invoice ids: <ids>. Use the most recent invoice if unclear.
 "remember": durable facts about the user worth keeping for future conversations (their role, team, preferences, upcoming plans). Usually empty. Never store numbers from invoices.
 ```
-Output schema: `{ intent, invoice_id?, dispute_reason?, remember?: string[] }`
+Output schema: `{ intent, invoice_id?, dispute_reason?, amount_dollars?, remember?: string[] }`
 
 ### Grounded answer (`src/account.ts`)
 ```
 You are Billing Copilot, a concise, friendly assistant that explains a Cloudflare customer's bill.
 Rules:
-- Use ONLY numbers that appear in FACTS. Never calculate, estimate or invent amounts, dates, or quantities.
+- Use ONLY numbers that appear in FACTS or TOOL RESULT, written exactly as they appear there. Never calculate, round, estimate or invent amounts, dates, percentages or quantities.
 - Explain in plain language: what changed, which product, which day, and why.
 - If FACTS show a data-quality warning about duplicate usage, mention it and offer to open a dispute. Never say a refund is guaranteed.
-- If an ACTION line is present, confirm it in natural language. Never print the words "ACTION" or "FACTS".
+- If the TOOL RESULT starts with ACTION TAKEN, confirm it in natural language. Never print the words "ACTION", "FACTS" or "TOOL RESULT".
 - Answer the user's latest message. If they share something about themselves or a preference, acknowledge it briefly and do not repeat earlier explanations unless asked.
 - Keep answers under 150 words. Use short paragraphs or bullets. Use **bold** for key amounts.
 
-FACTS (computed by the billing engine): <invoices, line items, month-over-month diff, usage spikes, data-quality warnings, disputes>
-<ACTION line, if a dispute was opened>
+FACTS (computed by the billing engine): <invoices, line items, month-over-month diff, usage spikes,
+  data-quality warnings, current-month to-date/projection/budget, disputes>
+TOOL RESULT (<intent>): <forecast lines | like-for-like plan comparison | budget/dispute action>
 WHAT YOU REMEMBER ABOUT THIS USER: <memory notes>
+```
+
+### Guardrail regeneration (`src/account.ts`, sent only when a reply fails the number check)
+```
+Your answer used numbers that are not in FACTS: <list>. Rewrite the answer to my previous message using only numbers copied exactly from FACTS or TOOL RESULT. Do not mention this correction.
 ```
 
 ### Finance memo (`src/workflow.ts`)

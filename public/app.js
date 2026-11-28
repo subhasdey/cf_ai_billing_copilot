@@ -37,13 +37,20 @@ function renderMessages(messages) {
     addBubble("assistant", "Hi! I'm your Billing Copilot. I can explain any charge on your invoices, compare months, and open a dispute if something looks wrong. Try one of the suggestions below.");
     return;
   }
-  for (const m of messages.slice(renderedMessages)) addBubble(m.role, m.content);
+  for (const m of messages.slice(renderedMessages)) addBubble(m.role, m.content, "", m.verified);
   renderedMessages = messages.length;
 }
-function addBubble(role, content, cls = "") {
+const PROVENANCE = {
+  verified: ["ok", "✓ every number checked against billing data"],
+  fallback: ["warn", "⚠ model answer failed the number check; exact figures shown"],
+  template: ["sys", "⚙ automated update from the billing system"],
+};
+function addBubble(role, content, cls = "", verified = null) {
   const el = document.createElement("div");
   el.className = `msg ${role} ${cls}`;
   el.innerHTML = role === "user" ? esc(content) : md(content);
+  const p = role === "assistant" && PROVENANCE[verified];
+  if (p) el.insertAdjacentHTML("beforeend", `<div class="prov ${p[0]}">${p[1]}</div>`);
   $("log").appendChild(el);
   $("log").scrollTop = $("log").scrollHeight;
   return el;
@@ -98,8 +105,35 @@ function renderDisputes(disputes, limit) {
   }).join("");
 }
 
+function renderCurrent(c) {
+  if (!c) return;
+  const max = Math.max(c.highCents, c.budgetCents || 0, 1);
+  const pct = (v) => Math.min(100, (v / max) * 100).toFixed(1) + "%";
+  const over = c.budgetCents !== null && c.projectedCents > c.budgetCents;
+  $("current").innerHTML = `<div class="card">
+    <div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(c.period)}</b>
+      <span class="badge ${c.meteringActive ? "investigating" : ""}">${c.meteringActive ? "metering live" : c.daysRemaining ? "metering paused" : "period closed"}</span></div>
+    <div class="muted">Metered through ${esc(c.throughDate)} · ${c.daysRemaining} days left</div>
+    <div class="meter" title="So far / projected / budget">
+      <span class="range" style="left:${pct(c.lowCents)};width:calc(${pct(c.highCents)} - ${pct(c.lowCents)})"></span>
+      <span class="sofar" style="width:${pct(c.toDateCents)}"></span>
+      ${c.budgetCents !== null ? `<span class="budget" style="left:${pct(c.budgetCents)}"></span>` : ""}
+      <span class="proj" style="left:${pct(c.projectedCents)}"></span>
+    </div>
+    <table>
+      <tr><td>Charges so far</td><td>${money(c.toDateCents)}</td></tr>
+      <tr><td>Projected month-end</td><td><b class="${over ? "over" : ""}">${money(c.projectedCents)}</b></td></tr>
+      <tr><td class="muted">Range (7-day low–high)</td><td class="muted">${money(c.lowCents)} – ${money(c.highCents)}</td></tr>
+      <tr><td>Budget</td><td>${c.budgetCents === null ? '<span class="muted">not set</span>' : money(c.budgetCents)}</td></tr>
+    </table>
+    ${c.alerts.length ? `<div class="muted" style="margin-top:6px">Alerts sent: ${c.alerts.map((a) => esc(a.kind.replace(/_/g, " "))).join(", ")}</div>` : ""}
+    ${c.daysRemaining ? `<button class="ghost small" id="advance">Advance one day now</button>` : ""}
+  </div>`;
+}
+
 function render(state) {
   renderMessages(state.messages);
+  renderCurrent(state.current);
   renderInvoices(state.invoices, state.credits);
   renderDisputes(state.disputes, state.autoApproveLimitCents);
   $("memory").innerHTML = state.memory.length ? state.memory.map((m) => `<li>${esc(m)}</li>`).join("") : '<li class="muted">Nothing yet. Tell the copilot about yourself ("I\'m the finance admin, keep it brief").</li>';
@@ -166,6 +200,11 @@ $("disputes").addEventListener("click", async (e) => {
     await api(`/api/disputes/${b.dataset.decide}/decision`, { approved: b.dataset.approved === "true", reviewer: "demo-reviewer" });
   } catch (err) { alert(err.message); }
   refresh();
+});
+$("current").addEventListener("click", async (e) => {
+  if (e.target.id !== "advance") return;
+  e.target.disabled = true;
+  try { render(await api("/api/advance", {})); } catch (err) { alert(err.message); }
 });
 $("reset").addEventListener("click", async () => {
   if (!confirm("Reset this demo account? Chat, memory, disputes and credits will be cleared.")) return;

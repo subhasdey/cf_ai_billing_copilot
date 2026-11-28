@@ -28,7 +28,6 @@ export interface MeterPrice {
 /** Illustrative price book for the demo. Not Cloudflare's real prices. */
 export const PRICE_BOOK = {
   currency: "USD",
-  plan: { id: "workers_paid", name: "Workers Paid plan", monthlyFeeCents: 500 },
   taxRateBps: 825, // 8.25%, in basis points
   meters: [
     { id: "workers_requests", label: "Workers requests", aggregation: "sum", included: 10_000_000, unitSize: 1_000_000, unitLabel: "million requests", unitPriceMillicents: 30_000 },
@@ -37,6 +36,60 @@ export const PRICE_BOOK = {
     { id: "ai_neurons", label: "Workers AI", aggregation: "sum", included: 300_000, unitSize: 1_000, unitLabel: "thousand neurons", unitPriceMillicents: 1_100 },
   ] satisfies MeterPrice[],
 } as const;
+
+export type PlanId = "workers_paid" | "enterprise";
+
+export interface Tier {
+  /** Upper bound of this tier in priced units (cumulative), or null for unbounded. */
+  upTo: number | null;
+  unitPriceMillicents: number;
+}
+
+export interface Plan {
+  id: PlanId;
+  name: string;
+  monthlyFeeCents: number;
+  /** Minimum monthly spend before tax. Shortfall is billed as a true-up line. */
+  commitCents: number;
+  /** Discount applied to every usage line, in basis points. */
+  usageDiscountBps: number;
+  /** Graduated tier overrides per meter. Meters not listed use the price book's single tier. */
+  tiers: Partial<Record<MeterId, Tier[]>>;
+}
+
+/** Illustrative plans. Enterprise trades a committed spend for discounts and volume tiers. */
+export const PLANS: Record<PlanId, Plan> = {
+  workers_paid: { id: "workers_paid", name: "Workers Paid plan", monthlyFeeCents: 500, commitCents: 0, usageDiscountBps: 0, tiers: {} },
+  enterprise: {
+    id: "enterprise",
+    name: "Enterprise plan",
+    monthlyFeeCents: 0,
+    commitCents: 15_000, // $150 minimum monthly spend
+    usageDiscountBps: 2_000, // 20% off usage
+    tiers: {
+      ai_neurons: [
+        { upTo: 2_000, unitPriceMillicents: 1_100 }, // first 2M neurons above allowance
+        { upTo: null, unitPriceMillicents: 700 },
+      ],
+    },
+  },
+};
+
+/** Graduated pricing: each slice of usage is priced at its own tier's rate. Returns millicents. */
+export function tieredMillicents(billableBase: number, unitSize: number, tiers: Tier[]): number {
+  let remaining = billableBase;
+  let prevCapBase = 0;
+  let total = 0;
+  for (const t of tiers) {
+    const capBase = t.upTo === null ? Infinity : t.upTo * unitSize;
+    const inTier = Math.min(remaining, capBase - prevCapBase);
+    if (inTier <= 0) break;
+    total += (inTier * t.unitPriceMillicents) / unitSize;
+    remaining -= inTier;
+    prevCapBase = capBase;
+  }
+  return total;
+}
 
 export interface UsageRecord {
   /** Ingestion batch id from the metering pipeline. Used for idempotency. */
@@ -94,19 +147,21 @@ export function dedupeUsage(records: UsageRecord[]): { kept: UsageRecord[]; dupl
   return { kept, duplicates };
 }
 
-/** Rate one period's usage into invoice lines. Does not dedupe; callers decide. */
-export function rateUsage(period: string, records: UsageRecord[]): Omit<Invoice, "id" | "status" | "issuedAt"> {
+/** Rate one period's usage into invoice lines under a plan. Does not dedupe; callers decide. */
+export function rateUsage(period: string, records: UsageRecord[], planId: PlanId = "workers_paid"): Omit<Invoice, "id" | "status" | "issuedAt"> {
+  const plan = PLANS[planId];
   const inPeriod = records.filter((r) => r.date.startsWith(period));
-  const lines: InvoiceLine[] = [
-    { code: "plan", description: PRICE_BOOK.plan.name, quantity: 0, billableUnits: 0, amountCents: PRICE_BOOK.plan.monthlyFeeCents },
-  ];
+  const lines: InvoiceLine[] = [];
+  if (plan.monthlyFeeCents) lines.push({ code: "plan", description: plan.name, quantity: 0, billableUnits: 0, amountCents: plan.monthlyFeeCents });
 
   for (const meter of PRICE_BOOK.meters) {
     const rows = inPeriod.filter((r) => r.meter === meter.id);
     const sum = rows.reduce((a, r) => a + r.quantity, 0);
     const quantity = meter.aggregation === "avg" ? sum / daysInPeriod(period) : sum;
     const billableBase = Math.max(0, quantity - meter.included);
-    const millicents = (billableBase * meter.unitPriceMillicents) / meter.unitSize;
+    const tiers = plan.tiers[meter.id] ?? [{ upTo: null, unitPriceMillicents: meter.unitPriceMillicents }];
+    const gross = tieredMillicents(billableBase, meter.unitSize, tiers);
+    const millicents = (gross * (10_000 - plan.usageDiscountBps)) / 10_000;
     lines.push({
       code: meter.id,
       description: meter.label,
@@ -114,6 +169,11 @@ export function rateUsage(period: string, records: UsageRecord[]): Omit<Invoice,
       billableUnits: round(billableBase / meter.unitSize, 3),
       amountCents: millicentsToCents(millicents),
     });
+  }
+
+  const preCommit = lines.reduce((a, l) => a + l.amountCents, 0);
+  if (plan.commitCents > preCommit) {
+    lines.push({ code: "commit_trueup", description: "Commitment true-up", quantity: 0, billableUnits: 0, amountCents: plan.commitCents - preCommit });
   }
 
   const subtotalCents = lines.reduce((a, l) => a + l.amountCents, 0);
@@ -228,6 +288,67 @@ export function findUsageSpikes(period: string, usage: UsageRecord[], factor = 5
     for (const [date, q] of byDay) if (median > 0 && q > median * factor) spikes.push({ date, meter: meter.id, quantity: q, medianQuantity: median });
   }
   return spikes;
+}
+
+export interface Forecast {
+  period: string;
+  throughDate: string;
+  daysElapsed: number;
+  daysRemaining: number;
+  toDate: Omit<Invoice, "id" | "status" | "issuedAt">;
+  projected: Omit<Invoice, "id" | "status" | "issuedAt">;
+  low: Omit<Invoice, "id" | "status" | "issuedAt">;
+  high: Omit<Invoice, "id" | "status" | "issuedAt">;
+}
+
+/**
+ * Project the month-end bill from usage metered so far.
+ * Remaining days are filled with the trailing 7-day average per meter
+ * (low/high use the trailing 7-day min/max). Storage carries its latest value forward.
+ */
+export function forecastPeriod(period: string, usage: UsageRecord[], throughDate: string, planId: PlanId = "workers_paid"): Forecast {
+  const { kept } = dedupeUsage(usage.filter((r) => r.date.startsWith(period) && r.date <= throughDate));
+  const total = daysInPeriod(period);
+  const daysElapsed = Number(throughDate.slice(8, 10));
+  const mid: UsageRecord[] = [...kept];
+  const low: UsageRecord[] = [...kept];
+  const high: UsageRecord[] = [...kept];
+
+  for (const meter of PRICE_BOOK.meters) {
+    const byDay = new Map<string, number>();
+    for (const r of kept.filter((r) => r.meter === meter.id)) byDay.set(r.date, (byDay.get(r.date) ?? 0) + r.quantity);
+    const trailing = [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).slice(-7).map(([, q]) => q);
+    if (!trailing.length) continue;
+    const latest = trailing[trailing.length - 1];
+    const mean = trailing.reduce((a, q) => a + q, 0) / trailing.length;
+    const [lo, hi, avg] = meter.aggregation === "avg" ? [latest, latest, latest] : [Math.min(...trailing), Math.max(...trailing), mean];
+    for (let d = daysElapsed + 1; d <= total; d++) {
+      const date = `${period}-${String(d).padStart(2, "0")}`;
+      const base = { batchId: `forecast_${date}`, date, meter: meter.id };
+      mid.push({ ...base, quantity: avg });
+      low.push({ ...base, quantity: lo });
+      high.push({ ...base, quantity: hi });
+    }
+  }
+
+  return {
+    period,
+    throughDate,
+    daysElapsed,
+    daysRemaining: total - daysElapsed,
+    toDate: rateUsage(period, kept, planId),
+    projected: rateUsage(period, mid, planId),
+    low: rateUsage(period, low, planId),
+    high: rateUsage(period, high, planId),
+  };
+}
+
+/** Re-rate the same deduplicated usage under every plan. */
+export function comparePlans(period: string, usage: UsageRecord[]): { planId: PlanId; name: string; totalCents: number }[] {
+  const { kept } = dedupeUsage(usage.filter((r) => r.date.startsWith(period)));
+  return (Object.keys(PLANS) as PlanId[])
+    .map((planId) => ({ planId, name: PLANS[planId].name, totalCents: rateUsage(period, kept, planId).totalCents }))
+    .sort((a, b) => a.totalCents - b.totalCents);
 }
 
 export function formatCents(cents: number): string {

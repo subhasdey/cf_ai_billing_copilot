@@ -31,6 +31,26 @@ function monthUsage(period: string, monthIndex: number): UsageRecord[] {
   return records;
 }
 
+/** The current, in-progress period. Usage arrives one day at a time via the metering scheduler. */
+export const CURRENT_PERIOD = "2026-11";
+/** Days of the current period already metered when an account is created. */
+export const SEEDED_THROUGH = "2026-11-14";
+
+/**
+ * Metering feed for one day of the current period. From Nov 18 the customer
+ * ramps up a new AI feature, which is what the budget alerts should catch.
+ */
+export function meteringFeed(date: string): UsageRecord[] {
+  if (!date.startsWith(CURRENT_PERIOD)) return [];
+  const d = Number(date.slice(8, 10));
+  const base = monthUsage(CURRENT_PERIOD, 2).filter((r) => r.date === date);
+  if (d >= 18) {
+    const ai = base.find((r) => r.meter === "ai_neurons")!;
+    ai.quantity = Math.round((300_000 + (d - 18) * 90_000) * wobble(d, 4));
+  }
+  return base;
+}
+
 export function buildSeed(): { usage: UsageRecord[]; invoices: Invoice[] } {
   const sep = monthUsage("2026-09", 0);
   const oct = monthUsage("2026-10", 1);
@@ -49,7 +69,7 @@ export function buildSeed(): { usage: UsageRecord[]; invoices: Invoice[] } {
   const octRated = rateUsage("2026-10", octIngested);
 
   return {
-    usage: [...sep, ...octIngested],
+    usage: [...sep, ...octIngested, ...Array.from({ length: Number(SEEDED_THROUGH.slice(8)) }, (_, i) => meteringFeed(`${CURRENT_PERIOD}-${String(i + 1).padStart(2, "0")}`)).flat()],
     invoices: [
       { id: "inv_2026_09", status: "paid", issuedAt: "2026-10-01", ...sepRated },
       { id: "inv_2026_10", status: "issued", issuedAt: "2026-11-01", ...octRated },

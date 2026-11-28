@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Billing Copilot</title>
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot"></span> Billing Copilot <span class="tag">Workers AI · Durable Objects · Workflows</span></div>
+  <div class="acct"><code id="acct"></code> <button id="reset" class="ghost" title="Reset demo account">Reset demo</button></div>
+</header>
+
+<main class="layout">
+  <section class="chat">
+    <div id="log" class="log" aria-live="polite"></div>
+    <div class="chips" id="chips">
+      <button>Why did my October bill jump so much?</button>
+      <button>Break down my Workers AI charges</button>
+      <button>I think I was double-charged on Oct 17. Please open a dispute.</button>
+      <button>What's the status of my dispute?</button>
+    </div>
+    <form id="form" class="composer">
+      <input id="input" autocomplete="off" placeholder="Ask about your bill, or say it out loud" />
+      <button type="button" id="mic" class="ghost" title="Voice input" aria-label="Voice input">🎤</button>
+      <button type="submit" id="send">Send</button>
+    </form>
+  </section>
+
+  <aside class="panel">
+    <h2>Invoices</h2>
+    <div id="invoices"></div>
+
+    <h2>Disputes <small>run as a durable Workflow</small></h2>
+    <div id="disputes"><p class="muted">No disputes yet.</p></div>
+
+    <h2>Copilot memory <small>stored in this account's Durable Object</small></h2>
+    <ul id="memory" class="memory"></ul>
+
+    <h2>Audit log</h2>
+    <ol id="audit" class="audit"></ol>
+  </aside>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

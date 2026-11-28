@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cf-ai-billing-copilot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Chat UI
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+
+  // LLM: Llama 3.3 70B on Workers AI
+  "ai": { "binding": "AI" },
+
+  // Memory / state: one Agent (SQLite-backed Durable Object) per customer account
+  "durable_objects": {
+    "bindings": [{ "name": "BILLING_ACCOUNT", "class_name": "BillingAccount" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BillingAccount"] }],
+
+  // Coordination: durable multi-step dispute investigation with human approval
+  "workflows": [
+    { "name": "billing-dispute-workflow", "binding": "DISPUTE_WORKFLOW", "class_name": "DisputeWorkflow" }
+  ],
+
+  "vars": {
+    // Credits at or below this amount (in cents) are auto-approved; above it, a finance reviewer must approve.
+    "AUTO_APPROVE_LIMIT_CENTS": "5000"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "cf-ai-billing-copilot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "wrangler": "4.160.0"
+  },
+  "dependencies": {
+    "agents": "0.33.0"
+  }
+}

@@ -29,7 +29,7 @@ import {
   type UsageRecord,
 } from "./billing";
 import { checkGrounding } from "./guardrail";
-import { INTENTS, routeByRules, type Intent } from "./router";
+import { INTENTS, routeByRules, SELF_DISCLOSURE, type Intent } from "./router";
 import { generateJson, generateText, type ChatMessage } from "./llm";
 import { buildSeed, CURRENT_PERIOD, meteringFeed, SEEDED_THROUGH } from "./seed";
 
@@ -71,13 +71,11 @@ const ROUTER_SCHEMA = {
 };
 
 /** Intents whose answer is fully determined by the billing system: no LLM needed to phrase them. */
-const DIRECT_INTENTS: Intent[] = ["open_dispute", "dispute_status", "set_budget", "forecast"];
+const DIRECT_INTENTS: Intent[] = ["open_dispute", "dispute_status", "set_budget", "forecast", "compare_plans"];
 
 /** Words that indicate the user is alleging a billing error (required before the LLM router can open a dispute). */
 const DISPUTE_EVIDENCE = /\b(disputes?|overcharg\w*|over-charg\w*|double|twice|duplicate\w*|wrong|incorrect|error|mistake|refund|shouldn'?t (have been|be) (charged|billed)|didn'?t use|not mine)\b/i;
 
-/** Signals that the user said something about themselves worth remembering now. */
-const SELF_DISCLOSURE = /\b(i'?m|i am|my (role|team|company|job)|we are|we're|our (team|company)|i prefer|please (keep|be)|keep (it|answers)|call me|i work|i manage|i run)\b/i;
 
 const MEMORY_SCHEMA = {
   type: "object",
@@ -511,7 +509,7 @@ Valid invoice ids: ${invoices.map((i) => `${i.id} (${i.period})`).join(", ")}. U
           { role: "user", content: userText },
         ],
         ROUTER_SCHEMA,
-        { intent: "explain_bill" },
+        { intent: "other" }, // used if the router fails or times out
       );
     }
     let intent: Intent = INTENTS.includes(decision.intent) ? decision.intent : "explain_bill";
@@ -552,8 +550,11 @@ Valid invoice ids: ${invoices.map((i) => `${i.id} (${i.period})`).join(", ")}. U
     }
 
     // Step 3a: answers fully determined by the billing system are written from templates: no LLM call.
-    if (DIRECT_INTENTS.includes(intent)) {
-      const direct = this.directAnswer(intent, openedDispute);
+    const selfIntro = ruled?.intent === "other" && SELF_DISCLOSURE.test(userText);
+    if (DIRECT_INTENTS.includes(intent) || selfIntro) {
+      const direct = selfIntro
+        ? `Thanks, noted${/\b(brief|short|concise)\b/i.test(userText) ? ": I'll keep my answers brief" : ""}. I'll remember that for the rest of our conversation. What would you like to look at: your October bill, November's forecast, or a dispute?`
+        : this.directAnswer(intent, openedDispute);
       if (direct) {
         this.countLlm("avoided");
         this.addMessage("assistant", direct, "direct");
@@ -581,7 +582,18 @@ ${toolResult ? `\nTOOL RESULT (${intent}):\n${toolResult}` : ""}${memoryText}`;
     // Memory is deliberately NOT a grounding source: numbers must come from the billing engine.
     const sources = [facts, toolResult, userText];
     this.countLlm("calls");
-    let reply = await generateText(this.env.AI, convo);
+    let reply: string;
+    try {
+      reply = await generateText(this.env.AI, convo);
+    } catch (err) {
+      // Never leave the customer hanging: on LLM timeout/error, answer with exact figures.
+      this.audit("guardrail", "llm.unavailable", `Answer generation failed (${err instanceof Error ? err.message : "error"}); sent deterministic answer`);
+      reply = this.fallbackReply(intent, toolResult, invoices);
+      this.addMessage("assistant", reply, "fallback");
+      this.maybeScheduleMemory(userText);
+      this.publish(accountId);
+      return { reply, intent, verified: "fallback" as Verification, retried: false, llmUsed: true, disputeId: openedDispute?.id ?? null };
+    }
     let check = checkGrounding(reply, ...sources);
     let verified: Verification = "verified";
     let retried = false;
@@ -593,8 +605,8 @@ ${toolResult ? `\nTOOL RESULT (${intent}):\n${toolResult}` : ""}${memoryText}`;
         ...convo,
         { role: "assistant", content: reply },
         { role: "user", content: `Your answer used numbers that are not in FACTS: ${check.ungrounded.join(", ")}. Rewrite the answer to my previous message using only numbers copied exactly from FACTS or TOOL RESULT. Do not mention this correction.` },
-      ]);
-      check = checkGrounding(reply, ...sources);
+      ]).catch(() => ""); // a failed retry falls through to the deterministic answer below
+      check = reply ? checkGrounding(reply, ...sources) : { ok: false, ungrounded: ["(retry failed)"] };
       if (!check.ok) {
         verified = "fallback";
         this.audit("guardrail", "reply.fallback", `Still ungrounded after retry (${check.ungrounded.join(", ")}). Sent deterministic answer.`);
@@ -637,6 +649,25 @@ ${toolResult ? `\nTOOL RESULT (${intent}):\n${toolResult}` : ""}${memoryText}`;
       if (b === null) return "What monthly amount should I set as your budget?";
       const f = this.currentForecast();
       return `Done: your monthly budget is **${formatCents(b)}**. I'll alert you once each when ${f.period} is projected to go over it and when actual charges reach 80% and 100%. Right now: **${formatCents(f.toDate.totalCents)}** so far, projected **${formatCents(f.projected.totalCents)}** at month-end.`;
+    }
+    if (intent === "compare_plans") {
+      // Fully computed, so no LLM: evals showed the model sometimes compared against the
+      // issued invoice (which includes the duplicate) instead of the like-for-like figure.
+      const usage = this.usage();
+      const latest = this.invoices().at(-1)!;
+      const f = this.currentForecast();
+      const ent = PLANS.enterprise;
+      const paid = PLANS.workers_paid;
+      const past = Object.fromEntries(comparePlans(latest.period, usage).map((p) => [p.planId, p.totalCents]));
+      const proj = Object.fromEntries((Object.keys(PLANS) as (keyof typeof PLANS)[]).map((id) => [id, forecastPeriod(CURRENT_PERIOD, usage, f.throughDate, id).projected.totalCents]));
+      const stay = proj.workers_paid <= proj.enterprise;
+      const verdict = stay ? `**Stay on the ${paid.name}.**` : `**The ${ent.name} would be cheaper** at your projected usage.`;
+      const rows = `- ${latest.period}: ${paid.name} **${formatCents(past.workers_paid)}** vs ${ent.name} **${formatCents(past.enterprise)}**\n- ${CURRENT_PERIOD} (projected): ${paid.name} **${formatCents(proj.workers_paid)}** vs ${ent.name} **${formatCents(proj.enterprise)}**`;
+      if (brief) return `${verdict}\n\n${rows}`;
+      const why = stay
+        ? `The ${ent.name} has a ${formatCents(ent.commitCents)} monthly minimum, ${ent.usageDiscountBps / 100}% off usage and cheaper Workers AI at volume. At your usage, the minimum costs more than the discounts save.`
+        : `Its ${ent.usageDiscountBps / 100}% usage discount and cheaper Workers AI at volume outweigh the ${formatCents(ent.commitCents)} monthly minimum. Talk to sales about switching.`;
+      return `${verdict} I priced the same usage under both plans, with the duplicate charge removed so it's like-for-like:\n\n${rows}\n\n${why}`;
     }
     if (intent === "forecast") {
       const f = this.currentForecast();

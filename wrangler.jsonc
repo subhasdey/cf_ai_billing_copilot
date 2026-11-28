@@ -20,7 +20,7 @@
 
   // Coordination: durable multi-step dispute investigation with human approval
   "workflows": [
-    { "name": "billing-dispute-workflow", "binding": "DISPUTE_WORKFLOW", "class_name": "DisputeWorkflow" }
+    { "name": "billing-dispute-workflow-v2", "binding": "DISPUTE_WORKFLOW", "class_name": "DisputeWorkflow" }
   ],
 
   "vars": {

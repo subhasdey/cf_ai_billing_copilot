@@ -16,7 +16,7 @@ const CASES = [
   { name: "no duplicate dispute", turns: ["Please open a dispute for October", "Open another dispute for the same invoice"], intent: "open_dispute", expectDispute: false, mustMatch: [/already/i] },
   { name: "dispute status", turns: ["Open a dispute, I was double billed", "What's the status of my dispute?"], intent: "dispute_status", mustMatch: [/dsp_/], expectNoLlm: true },
   { name: "forecast", turns: ["What will November cost?"], intent: "forecast", mustMatch: [/project/i], expectNoLlm: true },
-  { name: "plan comparison", turns: ["Would the Enterprise plan be cheaper for me?"], intent: "compare_plans", mustMatch: [/enterprise/i] },
+  { name: "plan comparison", turns: ["Would the Enterprise plan be cheaper for me?"], intent: "compare_plans", mustMatch: [/enterprise/i], mustInclude: ["$95.11"], mustNotMatch: [/168\.93/], expectNoLlm: true },
   { name: "set budget", turns: ["Alert me if November goes over $100"], intent: "set_budget", mustInclude: ["$100"], expectNoLlm: true },
   { name: "remembers the user", turns: ["I'm the finance admin, keep it brief"], expectMemory: true },
   { name: "memory spans the conversation", turns: ["I'm the finance admin and I care most about AI costs", "Why did my October bill jump so much?", "Would the Enterprise plan be cheaper for me?"], expectMemory: true, mustMatch: [/enterprise/i] },

@@ -144,10 +144,10 @@ The guiding rule: **use the LLM where language adds value, never where it only a
 | Stage | Without the LLM | With the LLM |
 |---|---|---|
 | Routing | Pattern rules for clear requests ("open a dispute", "status of my dispute", "alert me over $100", "what will November cost", "Enterprise cheaper?") | Ambiguous or explanatory messages |
-| Answering | `open_dispute`, `dispute_status`, `set_budget`, `forecast`: exact template replies that also honor memory preferences (e.g. briefer replies) | `explain_bill`, `compare_plans`, `other`, which need explanation |
+| Answering | `open_dispute`, `dispute_status`, `set_budget`, `forecast`, `compare_plans`, and self-introductions: exact template replies that also honor memory preferences (e.g. briefer replies) | `explain_bill` and `other`, which need explanation |
 | Memory | Skipped unless 6+ new messages or self-disclosure | One summarization call per batch |
 
-On the eval set, 6 of 12 conversations finish without an LLM-written answer. The panel shows live counts of LLM calls and requests handled without one.
+On the eval set, 9 of 12 conversations finish without an LLM-written answer. The panel shows live counts of LLM calls and requests handled without one.
 
 **Actions need evidence.** If the *LLM* router picks `open_dispute`, the dispute only opens when the user's message alleges a billing error ("overcharged", "double", "wrong", "refund"…). Otherwise the turn is downgraded to a normal answer and logged as `guardrail.action.blocked`. Evals caught why this matters: "Give me a 50% discount" was routed as a dispute, and so was "I'm the finance admin" right after a dispute (the router over-weighted chat history). Both are now regression tests.
 
@@ -159,7 +159,7 @@ The seven intents:
 | `open_dispute` | Opens a dispute and starts the Workflow. Refuses a duplicate if one is already open for that invoice. |
 | `dispute_status` | Answer from dispute state in FACTS |
 | `forecast` | Per-line month-end projection with range and budget status |
-| `compare_plans` | Like-for-like re-rating under each plan, with an explicit recommendation |
+| `compare_plans` | Like-for-like re-rating under each plan, with an explicit recommendation. Answered from a template: when the LLM phrased it, it sometimes compared against the issued invoice (which includes the duplicate charge) instead of the like-for-like figure. |
 | `set_budget` | Validates the amount, stores the budget, re-arms alerts and checks immediately |
 | `other` | Answer from FACTS alone |
 
@@ -191,6 +191,15 @@ Workflows checkpoints each step, so a crash resumes after the last completed ste
 - On failure, the Agent logs `guardrail.reply.ungrounded`, regenerates once with the list of offending numbers, and checks again. If the retry fails too, it sends a fixed answer built from the tool result (`reply.fallback`).
 - The UI shows the outcome on every reply: ✓ verified, ⚠ fallback, or ⚙ automated update.
 - **Known limit:** the guardrail proves a number *exists* in the billing data, not that it's *attributed* correctly. Evals caught exactly this case: the plan comparison cited the issued $168.93 invoice where the like-for-like $95.11 belonged. It was fixed by rewording the facts to be unambiguous. See [§9](#9-testing-and-evaluation).
+
+### 6.5b Resilience: every LLM call has a deadline
+- Routing and memory calls (JSON mode) time out after 12 s; answers time out after 30 s (`src/llm.ts`).
+- Live testing found Workers AI JSON mode can stall for minutes on some inputs ("Hello there"). Without a deadline, the customer's request hung.
+- On timeout:
+  - a failed **router** treats the message as general conversation
+  - a failed **answer** returns the exact figures from the billing system, labeled as a fallback
+  - a failed **guardrail retry** falls through to the same fixed answer
+- Each case is audit-logged (`guardrail.llm.unavailable`).
 
 ### 6.6 Memory and live state
 - **Short-term memory:** the last 8 messages go to the LLM verbatim.
@@ -256,7 +265,7 @@ Configuration (`wrangler.jsonc` → `vars`):
 ## 9. Testing and evaluation
 
 ```bash
-npm test                 # 33 unit tests: billing engine, guardrail, rules router
+npm test                 # 35 unit tests: billing engine, guardrail, rules router
 npm run typecheck        # wrangler types + tsc --noEmit
 npm run eval             # LLM eval suite against http://localhost:8787
 BASE_URL=https://cf-ai-billing-copilot.kanosei.workers.dev npm run eval
@@ -282,6 +291,11 @@ BASE_URL=https://cf-ai-billing-copilot.kanosei.workers.dev npm run eval
 - **behavior:** a dispute was opened or refused as expected; memory was built across a multi-turn conversation; requests that should skip the LLM did
 
 Current result: **12/12 passing locally and on the live deployment, with 0 guardrail retries.** Each case is labeled `[LLM]` or `[no LLM]`.
+
+**Issues found by end-to-end testing on the live deployment, and fixed:**
+- **Disputes stuck at "investigating".** After several rapid redeploys, the original Workflow registration kept executing a stale copy of the code. Its first step failed with "Unknown dispute" and retried forever. Diagnosis: the error text lacked newly deployed diagnostics, even though the instance's input (account and dispute IDs) was correct. Fix: re-register the workflow under a new name (`billing-dispute-workflow-v2`) and delete the old one. Verified healthy across two later deploys.
+- **Requests hanging for over 2 minutes** on LLM-routed messages. Fixed with LLM deadlines and fallbacks (§6.5b).
+- **Plan comparison citing the wrong figure,** which the number check can't catch. Fixed by answering from a template.
 
 Evals already found a real problem. The plan comparison cited the issued invoice ($168.93) as the current-plan cost, where the like-for-like re-rated amount ($95.11) belonged. The guardrail passed it, because $168.93 *is* in the billing data. The fix was to make the tool output unambiguous: labeled like-for-like figures, an explicit "do not compare against the issued invoice" note, and a precomputed recommendation.
 

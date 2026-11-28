@@ -93,6 +93,24 @@ Merge the PREVIOUS MEMORY with the NEW MESSAGES and return:
 Never include dollar amounts, quantities, dates or ids in either field; the billing system is the source of truth for numbers.
 ```
 
+**Prompts 13–15**
+> share the github · can you remove claude as contributor · force commit
+
+The `Co-Authored-By` trailers were removed from history (force-pushed); AI use remains disclosed in this file.
+
+**Prompt 16**
+> test the app now
+
+**Prompt 17**
+> check now
+
+A full end-to-end test against the live deployment found three issues the unit tests and earlier evals had not:
+- **Disputes stuck.** The workflow's first step failed with "Unknown dispute" and retried forever. Diagnosis went by ruling things out: the instance input was correct; the SDK lookup is plain `idFromName`; and newly deployed diagnostics never appeared in the error. Together these pointed to the Workflow registration running a stale copy of the code after rapid redeploys. Fixed by re-registering the workflow under a new name.
+- **Requests hanging for minutes.** Timing each request type isolated it to LLM-routed messages: Workers AI JSON mode stalled on "Hello there". Fixed with deadlines on every LLM call and fixed-answer fallbacks.
+- **Plan comparison citing the issued invoice** instead of the like-for-like figure. This regressed despite the earlier rewording, so it is now answered from a template. Self-introductions also get a fixed acknowledgment.
+
+Result: 12/12 evals passing live, 9 of 12 without an LLM-written answer. Full dispute → approval → credit flow verified on the live site.
+
 The full raw transcript of the Claude Code session is available on request.
 
 ## 3. Runtime prompts (sent to Llama 3.3 by the app)

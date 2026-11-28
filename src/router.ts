@@ -16,6 +16,10 @@ export function routeByRules(text: string): { intent: Intent; amountDollars?: nu
   if (/\b(budget|alert me|notify me|warn me|spending limit|spend limit)\b/.test(t) && amount) return { intent: "set_budget", amountDollars: Number(amount.replace(/,/g, "")) };
   if (/\b(enterprise|switch plans?|change plans?|cheaper plan|upgrade|downgrade)\b|\bplan\b.{0,20}\bcheaper\b/.test(t)) return { intent: "compare_plans" };
   if (/\b(forecast|projected?|projection|month[- ]to[- ]date|this month|end of (the )?month)\b|\bnovember\b.{0,30}\b(cost|be|total|look)\b|\bwill\b.{0,30}\bcost\b/.test(t)) return { intent: "forecast" };
+  // Telling us about themselves (no question): acknowledge, don't re-explain the bill.
+  if (SELF_DISCLOSURE.test(text) && !/\?/.test(t) && !/\b(why|what|how|explain|break ?down|show me|tell me)\b/.test(t)) return { intent: "other" };
   return null;
 }
 
+/** Signals that the user said something about themselves worth remembering now. */
+export const SELF_DISCLOSURE = /\b(i'?m|i am|my (role|team|company|job)|we are|we're|our (team|company)|i prefer|please (keep|be)|keep (it|answers)|call me|i work|i manage|i run)\b/i;

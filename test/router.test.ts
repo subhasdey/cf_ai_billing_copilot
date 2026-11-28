@@ -15,7 +15,9 @@ const cases: [string, string | null][] = [
   ["What's my month-to-date spend?", "forecast"],
   // Ambiguous or explanatory: left to the LLM.
   ["Why did my October bill jump so much?", null],
-  ["I'm the finance admin, keep it brief", null],
+  ["I'm the finance admin, keep it brief", "other"],
+  ["I'm the finance admin and I care most about AI costs", "other"],
+  ["I'm the finance admin, why did my bill go up?", null],
   ["Set a budget for me", null], // no amount → LLM asks / routes
   ["Should I dispute this?", null],
 ];

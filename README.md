@@ -1,5 +1,7 @@
 # Billing Copilot: AI billing explainability and dispute resolution on Cloudflare
 
+**Live demo:** https://cf-ai-billing-copilot.kanosei.workers.dev
+
 A customer-facing assistant that explains a Cloudflare bill in plain language and resolves billing disputes through a durable workflow you can audit. It runs entirely on Cloudflare: Workers AI (Llama 3.3), the Agents SDK (Durable Objects), Workflows and Workers Static Assets.
 
 > **The problem it targets.** "Why did my bill go up?" is one of the most common billing support tickets, and most teams have just learned to live with it. The usual fix is a support engineer pulling usage exports by hand, and real billing errors, like a metering batch ingested twice, get found late or never. Billing Copilot answers the question instantly from the customer's own data. When something looks wrong, it opens a dispute that re-rates the invoice from raw metering, writes a memo for finance, follows the credit policy (auto-approve small credits, require human approval for large ones) and issues one idempotent credit note.

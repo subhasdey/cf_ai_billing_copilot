@@ -28,6 +28,11 @@ I built this with AI-assisted coding, using **Claude Code** (Anthropic, model Cl
 - **Prompt 3 → Agents SDK.** After I pointed to agents.cloudflare.com, the per-account Durable Object was refactored to extend the Agents SDK `Agent` class (`agents@0.33.0`). It now uses `getAgentByName`/`routeAgentRequest` and syncs live state to the browser over WebSocket (`setState`), which replaced polling.
 - **Verification.** The assistant ran the unit tests (7 passing) and `tsc`. It then smoke-tested the whole flow locally with a mock LLM behind a service binding: chat, dispute creation, duplicate-dispute guard, reconciliation ($73.82 overcharge), `waitForEvent` pause, finance approval, credit issuance, double-approval rejection (409) and WebSocket state pushes. That testing found a bug, where a duplicate memory note was audit-logged twice, and it was fixed.
 
+**Prompt 4**
+> go ahead *(log in to Cloudflare, test with the real model, deploy)*
+
+After that, the assistant tested against the live Llama 3.3 and found two prompt issues: it echoed the literal word "ACTION TAKEN", and it ignored a user's self-introduction and repeated the bill. The answer prompt was tightened for both. The app was then deployed and checked end to end on workers.dev, including the WebSocket over `wss`.
+
 The full raw transcript of the Claude Code session is available on request.
 
 ## 3. Runtime prompts (sent to Llama 3.3 by the app)
@@ -51,7 +56,8 @@ Rules:
 - Use ONLY numbers that appear in FACTS. Never calculate, estimate or invent amounts, dates, or quantities.
 - Explain in plain language: what changed, which product, which day, and why.
 - If FACTS show a data-quality warning about duplicate usage, mention it and offer to open a dispute. Never say a refund is guaranteed.
-- If an ACTION line is present, confirm it clearly.
+- If an ACTION line is present, confirm it in natural language. Never print the words "ACTION" or "FACTS".
+- Answer the user's latest message. If they share something about themselves or a preference, acknowledge it briefly and do not repeat earlier explanations unless asked.
 - Keep answers under 150 words. Use short paragraphs or bullets. Use **bold** for key amounts.
 
 FACTS (computed by the billing engine): <invoices, line items, month-over-month diff, usage spikes, data-quality warnings, disputes>

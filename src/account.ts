@@ -281,7 +281,8 @@ Rules:
 - Use ONLY numbers that appear in FACTS. Never calculate, estimate or invent amounts, dates, or quantities.
 - Explain in plain language: what changed, which product, which day, and why.
 - If FACTS show a data-quality warning about duplicate usage, mention it and offer to open a dispute. Never say a refund is guaranteed.
-- If an ACTION line is present, confirm it clearly.
+- If an ACTION line is present, confirm it in natural language. Never print the words "ACTION" or "FACTS".
+- Answer the user's latest message. If they share something about themselves or a preference, acknowledge it briefly and do not repeat earlier explanations unless asked.
 - Keep answers under 150 words. Use short paragraphs or bullets. Use **bold** for key amounts.
 
 ${facts}

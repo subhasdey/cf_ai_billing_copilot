@@ -2,6 +2,12 @@
 const $ = (id) => document.getElementById(id);
 
 function getAccountId() {
+  // ?account=acct_... opens a specific demo account (handy for sharing a pre-loaded demo).
+  const fromUrl = new URLSearchParams(location.search).get("account");
+  if (fromUrl && /^acct_[a-z0-9]{6,24}$/.test(fromUrl)) {
+    try { localStorage.setItem("billingCopilotAccount", fromUrl); } catch {}
+    return fromUrl;
+  }
   let id = null;
   try { id = localStorage.getItem("billingCopilotAccount"); } catch {}
   if (!id || !/^acct_[a-z0-9]{6,24}$/.test(id)) {
@@ -20,7 +26,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 function md(text) {
   const blocks = esc(text).split(/\n{2,}/);
   return blocks.map((b) => {
-    const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+    const inline = (s) => s.replace(/^#{1,4}\s+(.+)$/gm, "<strong>$1</strong>").replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
     const lines = b.split("\n");
     if (lines.every((l) => /^\s*([-*•]|\d+\.)\s+/.test(l))) {
       return "<ul>" + lines.map((l) => "<li>" + inline(l.replace(/^\s*([-*•]|\d+\.)\s+/, "")) + "</li>").join("") + "</ul>";
@@ -44,6 +50,7 @@ const PROVENANCE = {
   verified: ["ok", "✓ every number checked against billing data"],
   fallback: ["warn", "⚠ model answer failed the number check; exact figures shown"],
   template: ["sys", "⚙ automated update from the billing system"],
+  direct: ["ok", "⚡ answered directly by the billing system (no LLM needed)"],
 };
 function addBubble(role, content, cls = "", verified = null) {
   const el = document.createElement("div");
@@ -97,7 +104,7 @@ function renderDisputes(disputes, limit) {
       ${r ? `<table><tr><td>Billed</td><td>${money(r.billedTotalCents)}</td></tr><tr><td>Re-rated from deduped metering</td><td>${money(r.expectedTotalCents)}</td></tr>
         <tr><td><b>Overcharge</b></td><td><b>${money(r.overchargeCents)}</b></td></tr>
         ${r.duplicateRecords.map((u) => `<tr><td colspan="2" class="muted">Duplicate batch <code>${esc(u.batchId)}</code> · ${esc(u.meter)} · ${esc(u.date)}</td></tr>`).join("")}</table>` : ""}
-      ${d.memo ? `<div class="memo">${esc(d.memo)}</div>` : ""}
+      ${d.memo ? `<div class="memo">${md(d.memo)}</div>` : ""}
       ${d.status === "pending_approval" ? `<div class="muted">Above the ${money(limit)} auto-approve limit. Acting as finance reviewer:</div>
         <div class="approve"><button data-decide="${d.id}" data-approved="true">Approve credit</button><button class="reject" data-decide="${d.id}" data-approved="false">Reject</button></div>` : ""}
       ${d.resolution ? `<div class="muted" style="margin-top:6px">${esc(d.resolution)}</div>` : ""}
@@ -136,7 +143,12 @@ function render(state) {
   renderCurrent(state.current);
   renderInvoices(state.invoices, state.credits);
   renderDisputes(state.disputes, state.autoApproveLimitCents);
-  $("memory").innerHTML = state.memory.length ? state.memory.map((m) => `<li>${esc(m)}</li>`).join("") : '<li class="muted">Nothing yet. Tell the copilot about yourself ("I\'m the finance admin, keep it brief").</li>';
+  const mem = [];
+  if (state.memorySummary) mem.push(`<li class="summary">${esc(state.memorySummary)}</li>`);
+  for (const m of state.memory) mem.push(`<li>${esc(m)}</li>`);
+  $("memory").innerHTML = mem.length ? mem.join("") : '<li class="muted">Nothing yet. Memory is built from the whole conversation. Try telling the copilot about yourself ("I\'m the finance admin, keep it brief").</li>';
+  const total = state.llm.calls + state.llm.avoided;
+  $("llmstats").textContent = total ? `LLM calls: ${state.llm.calls} · handled without the LLM: ${state.llm.avoided} (${Math.round((state.llm.avoided / total) * 100)}%)` : "";
   $("audit").innerHTML = state.audit.map((a) => `<li><span class="muted">${new Date(a.ts).toLocaleTimeString()}</span> <b>${esc(a.event)}</b> <span class="muted">by ${esc(a.actor)}</span><br>${esc(a.detail)}</li>`).join("");
   schedulePoll(state.disputes.some((d) => ["investigating", "pending_approval"].includes(d.status)));
 }

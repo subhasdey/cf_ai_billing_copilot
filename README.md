@@ -46,7 +46,8 @@ Billing Copilot puts an AI front end on a **deterministic billing core**. Custom
 | **Forecast this month** | "November is projected at $22.42 (range $20.81–$23.88)." | A projection from the trailing 7-day average of metered usage, with a low/high range. |
 | **Compare plans** | "Enterprise would cost $162.38 vs $95.11 on your current plan. Stay on Workers Paid." | Re-rates the same deduplicated usage under each plan, including graduated tiers, discounts and a minimum-commit true-up. |
 | **Budgets and proactive alerts** | "Alert me over $100." Days later, with no browser open: "Heads-up: November is projected at $111.78, above your $100.00 budget." | The **Agents SDK scheduler** ingests metering on a schedule and checks budgets. Each alert fires once per period, from a fixed template. |
-| **Memory** | "I'm the finance admin, keep it brief." The copilot remembers this in future sessions. | Long-term memory notes stored in the account's Durable Object. |
+| **Memory of the whole conversation** | "I'm the finance admin, keep it brief." Later answers get shorter, and the panel shows a summary of everything discussed. | A rolling summary plus durable facts about the user, rebuilt from the whole chat in batches by a scheduled Agent task. |
+| **LLM only when needed** | Clear requests are answered instantly. A counter in the panel shows LLM calls versus requests handled without the LLM. | Pattern rules route clear requests. Exact answers (dispute status, budgets, forecasts, dispute confirmations) come from templates. Llama 3.3 is reserved for explanation and ambiguous messages. |
 | **Number verification** | Each reply carries a badge: "✓ every number checked against billing data". | A guardrail compares every amount in the reply to the billing data. A failing reply is regenerated once; if it fails again, a fixed answer is sent instead. |
 
 ## 3. Assignment requirements
@@ -75,11 +76,12 @@ Billing Copilot puts an AI front end on a **deterministic billing core**. Custom
 ┌──────────── BillingAccount Agent: one per customer (Durable Object + SQLite) ────────────┐
 │                                                                                          │
 │  chat(message)                                                                           │
-│    1. ROUTE   Llama 3.3, JSON mode → intent/tool + args + memory notes                   │
+│    1. ROUTE   rules first (no LLM) → Llama 3.3 JSON mode only if ambiguous              │
 │    2. ACT     deterministic tool: explain · open_dispute · dispute_status ·              │
 │               forecast · compare_plans · set_budget                                      │
-│    3. ANSWER  Llama 3.3 with FACTS + TOOL RESULT (numbers computed by billing.ts)        │
+│    3. ANSWER  exact intents → template (no LLM) · explanations → Llama 3.3 + FACTS       │
 │    4. VERIFY  guardrail: every number must exist in FACTS → regenerate → fixed fallback  │
+│    5. MEMORY  schedule(summarizeMemory) when 6+ new msgs or the user shares about self   │
 │                                                                                          │
 │  meterTick()   ◄── Agents SDK scheduleEvery(45s): ingest a day → forecast → budget check │
 │                                                                                          │
@@ -98,11 +100,14 @@ Billing Copilot puts an AI front end on a **deterministic billing core**. Custom
 **Request lifecycle for one chat message:**
 1. The Worker validates the account ID and calls `chat()` on that account's Agent over RPC.
 2. The Agent stores the message and builds `FACTS` from the billing engine: invoices, diffs, spikes, duplicate warnings, the current-month forecast, budget and disputes.
-3. Llama 3.3 in JSON mode picks a tool and extracts arguments and memory notes.
+3. **Routing.** Pattern rules (`src/router.ts`) handle clear requests with no LLM call. Only ambiguous messages go to Llama 3.3 in JSON mode. If the LLM router chooses an *action* (opening a dispute), it only goes ahead when the user's own words allege a billing error.
 4. The Agent runs the tool in code. Opening a dispute starts a Workflow instance.
-5. Llama 3.3 writes the answer from `FACTS` and the `TOOL RESULT`.
-6. The guardrail checks every number. A failing reply triggers one regeneration; a second failure produces a fixed answer.
-7. The reply is stored with its verification label, and `setState()` pushes the new snapshot to every open browser tab.
+5. **Answering.**
+   - For intents the billing system can answer exactly (dispute opened/status, budget set, forecast), the reply comes from a template, with no LLM call.
+   - Otherwise Llama 3.3 writes the answer from `FACTS`, the `TOOL RESULT` and conversation memory.
+6. The guardrail checks every number in an LLM reply. A failing reply triggers one regeneration; a second failure produces a fixed answer.
+7. The reply is stored with its label (`verified` / `direct` / `fallback` / `template`), and `setState()` pushes the new snapshot to every open browser tab.
+8. **Memory.** If 6+ messages have built up since the last summary, or the user said something about themselves, a scheduled task folds the conversation into the summary and fact list.
 
 ## 5. Design principles
 
@@ -132,9 +137,21 @@ Billing Copilot puts an AI front end on a **deterministic billing core**. Custom
 
 Prices come from an illustrative price book and are not Cloudflare's actual pricing.
 
-### 6.2 Copilot tools (`src/account.ts`)
+### 6.2 Copilot tools and when the LLM is used (`src/router.ts`, `src/account.ts`)
 
-The router (Llama 3.3, JSON schema) picks one of seven intents. Each maps to code that decides what's allowed:
+The guiding rule: **use the LLM where language adds value, never where it only adds latency, cost or risk.**
+
+| Stage | Without the LLM | With the LLM |
+|---|---|---|
+| Routing | Pattern rules for clear requests ("open a dispute", "status of my dispute", "alert me over $100", "what will November cost", "Enterprise cheaper?") | Ambiguous or explanatory messages |
+| Answering | `open_dispute`, `dispute_status`, `set_budget`, `forecast`: exact template replies that also honor memory preferences (e.g. briefer replies) | `explain_bill`, `compare_plans`, `other`, which need explanation |
+| Memory | Skipped unless 6+ new messages or self-disclosure | One summarization call per batch |
+
+On the eval set, 6 of 12 conversations finish without an LLM-written answer. The panel shows live counts of LLM calls and requests handled without one.
+
+**Actions need evidence.** If the *LLM* router picks `open_dispute`, the dispute only opens when the user's message alleges a billing error ("overcharged", "double", "wrong", "refund"…). Otherwise the turn is downgraded to a normal answer and logged as `guardrail.action.blocked`. Evals caught why this matters: "Give me a 50% discount" was routed as a dispute, and so was "I'm the finance admin" right after a dispute (the router over-weighted chat history). Both are now regression tests.
+
+The seven intents:
 
 | Intent | Tool behavior |
 |---|---|
@@ -176,8 +193,14 @@ Workflows checkpoints each step, so a crash resumes after the last completed ste
 - **Known limit:** the guardrail proves a number *exists* in the billing data, not that it's *attributed* correctly. Evals caught exactly this case: the plan comparison cited the issued $168.93 invoice where the like-for-like $95.11 belonged. It was fixed by rewording the facts to be unambiguous. See [§9](#9-testing-and-evaluation).
 
 ### 6.6 Memory and live state
-- **Short-term memory:** the last 12 messages go to the LLM as conversation history.
-- **Long-term memory:** the router extracts durable facts about the user (role, preferences), which are deduplicated, capped at 20 and injected into the answer prompt.
+- **Short-term memory:** the last 8 messages go to the LLM verbatim.
+- **Long-term memory from the whole conversation:**
+  - The Agent keeps a rolling **summary**: what the customer asked, what they care about, actions taken, open questions.
+  - It also keeps up to 8 **durable facts** about the customer: role, preferences, concerns.
+  - Each update folds every message since the last update into the previous memory, so it covers the entire chat, not just the recent window.
+- **When it runs (only when needed):** after 6+ new messages, or immediately when the user shares something about themselves ("I'm…", "keep it brief"…). It runs as a scheduled Agent task (`this.schedule(1, "summarizeMemory")`), so the user never waits for it.
+- **Numbers never live in memory.** The summarizer is told to leave out amounts, dates and IDs, code strips any digits that slip through, and memory is deliberately *not* a grounding source for the number check. Every number in a reply must still come from the billing engine.
+- **Memory changes behavior:** template answers honor preferences such as brevity, and LLM answers receive the summary and facts.
 - **Live UI:** the browser holds a WebSocket to `/agents/billing-account/<accountId>`, and the Agent broadcasts `cf_agent_state` after every change. `validateStateChange` rejects any state written by a client, so state flows server to browser only. If the socket drops, the UI falls back to polling.
 
 ## 7. Demo walkthrough
@@ -193,7 +216,7 @@ Each browser gets its own account ID, and therefore its own Agent, seeded with:
 Suggested script (about 3 minutes):
 
 1. **"Why did my October bill jump so much?"** It names Workers AI and Oct 17, and flags the duplicate batch.
-2. **"I'm the finance admin, keep it brief."** This is saved to memory and shown in the panel.
+2. **"I'm the finance admin, keep it brief."** The memory panel shows a summary and facts drawn from the conversation, and later template answers get shorter.
 3. **"I think I was double-charged on Oct 17. Please open a dispute."** The workflow runs:
    - it finds a **$73.82** overcharge, which is over the $50 limit
    - it waits for approval
@@ -233,7 +256,7 @@ Configuration (`wrangler.jsonc` → `vars`):
 ## 9. Testing and evaluation
 
 ```bash
-npm test                 # 18 unit tests: billing engine + guardrail
+npm test                 # 33 unit tests: billing engine, guardrail, rules router
 npm run typecheck        # wrangler types + tsc --noEmit
 npm run eval             # LLM eval suite against http://localhost:8787
 BASE_URL=https://cf-ai-billing-copilot.kanosei.workers.dev npm run eval
@@ -250,14 +273,15 @@ BASE_URL=https://cf-ai-billing-copilot.kanosei.workers.dev npm run eval
 - forecast ordering (to-date ≤ low ≤ projected ≤ high)
 - the metering ramp
 - guardrail acceptance and rejection cases
+- the rules router: which requests skip the LLM, and which (advice questions, self-introductions) must not
 
-**LLM evals** (`evals/run.mjs`) run 10 golden conversations, each on a fresh account, and check:
+**LLM evals** (`evals/run.mjs`) run 12 golden conversations, each on a fresh account, and check:
 - **routing:** the router picked the expected tool
 - **grounding:** the final answer passed the guardrail without falling back
 - **content:** required facts are present and forbidden claims are absent (e.g. "guaranteed", an invented discount)
-- **behavior:** a dispute was opened or refused as expected, and memory was saved
+- **behavior:** a dispute was opened or refused as expected; memory was built across a multi-turn conversation; requests that should skip the LLM did
 
-Current result: **10/10 passing locally and on the live deployment, with 0 guardrail retries.**
+Current result: **12/12 passing locally and on the live deployment, with 0 guardrail retries.** Each case is labeled `[LLM]` or `[no LLM]`.
 
 Evals already found a real problem. The plan comparison cited the issued invoice ($168.93) as the current-plan cost, where the like-for-like re-rated amount ($95.11) belonged. The guardrail passed it, because $168.93 *is* in the billing data. The fix was to make the tool output unambiguous: labeled like-for-like figures, an explicit "do not compare against the issued invoice" note, and a precomputed recommendation.
 
@@ -272,7 +296,7 @@ The full flow was also smoke-tested end to end, both locally and on the live sit
 | Method & path | Body / query | Returns |
 |---|---|---|
 | `GET /api/state` | `?accountId=acct_…` | Full account snapshot, plus live workflow status for in-flight disputes |
-| `POST /api/chat` | `{ accountId, message }` | `{ reply, intent, verified, retried, disputeId }` |
+| `POST /api/chat` | `{ accountId, message }` | `{ reply, intent, verified, retried, llmUsed, disputeId }` |
 | `POST /api/disputes/:id/decision` | `{ accountId, approved, reviewer, note? }` | `{ ok }`; `409` if not awaiting approval |
 | `POST /api/advance` | `{ accountId }` | Ingests the next metering day now; returns the snapshot |
 | `POST /api/reset` | `{ accountId }` | Re-seeds the demo account |
@@ -286,9 +310,9 @@ The SQLite tables live inside each account's Durable Object:
 
 | Table | Purpose | Integrity rule |
 |---|---|---|
-| `meta` | account ID, metering clock, budget, schedule ID | key/value |
-| `messages` | chat history + `verified` label (`verified` / `fallback` / `template`) | append-only |
-| `memory` | long-term notes about the user | unique note, capped at 20 |
+| `meta` | account ID, metering clock, budget, schedule ID, memory summary and watermark, LLM call counters | key/value |
+| `messages` | chat history + label (`verified` / `direct` / `fallback` / `template`) | append-only |
+| `memory` | durable facts about the user, rebuilt from the whole conversation | ≤ 8, no numbers |
 | `usage` | raw metering records (`batch_id`, date, meter, quantity), duplicates kept as ingested | deduplicated at rating time |
 | `invoices` | issued invoices (JSON lines, subtotal, tax, total) | |
 | `disputes` | status, workflow ID, reconciliation, memo, resolution, credit | one open dispute per invoice (enforced in code) |
@@ -307,6 +331,7 @@ src/
   workflow.ts    DisputeWorkflow: reconcile → memo → policy/approval → credit → notify
   billing.ts     Deterministic engine: rating, tiers, plans, dedupe, reconcile, forecast
   guardrail.ts   Numeric grounding check for LLM replies
+  router.ts      Rules-first intent routing (LLM only for ambiguous messages)
   llm.ts         Workers AI wrappers (text + JSON mode)
   seed.ts        Deterministic demo data + November metering feed
 public/          Chat UI, no build step (index.html, app.js, styles.css)

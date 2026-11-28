@@ -29,6 +29,7 @@ import {
   type UsageRecord,
 } from "./billing";
 import { checkGrounding } from "./guardrail";
+import { INTENTS, routeByRules, type Intent } from "./router";
 import { generateJson, generateText, type ChatMessage } from "./llm";
 import { buildSeed, CURRENT_PERIOD, meteringFeed, SEEDED_THROUGH } from "./seed";
 
@@ -50,15 +51,12 @@ export interface Dispute {
 
 const TERMINAL: DisputeStatus[] = ["credited", "no_error_found", "rejected", "expired", "failed"];
 
-const INTENTS = ["explain_bill", "open_dispute", "dispute_status", "forecast", "compare_plans", "set_budget", "other"] as const;
-type Intent = (typeof INTENTS)[number];
 
 interface RouterDecision {
   intent: Intent;
   invoice_id?: string;
   dispute_reason?: string;
   amount_dollars?: number;
-  remember?: string[];
 }
 
 const ROUTER_SCHEMA = {
@@ -68,13 +66,30 @@ const ROUTER_SCHEMA = {
     invoice_id: { type: "string" },
     dispute_reason: { type: "string" },
     amount_dollars: { type: "number" },
-    remember: { type: "array", items: { type: "string" } },
   },
   required: ["intent"],
 };
 
+/** Intents whose answer is fully determined by the billing system: no LLM needed to phrase them. */
+const DIRECT_INTENTS: Intent[] = ["open_dispute", "dispute_status", "set_budget", "forecast"];
+
+/** Words that indicate the user is alleging a billing error (required before the LLM router can open a dispute). */
+const DISPUTE_EVIDENCE = /\b(disputes?|overcharg\w*|over-charg\w*|double|twice|duplicate\w*|wrong|incorrect|error|mistake|refund|shouldn'?t (have been|be) (charged|billed)|didn'?t use|not mine)\b/i;
+
+/** Signals that the user said something about themselves worth remembering now. */
+const SELF_DISCLOSURE = /\b(i'?m|i am|my (role|team|company|job)|we are|we're|our (team|company)|i prefer|please (keep|be)|keep (it|answers)|call me|i work|i manage|i run)\b/i;
+
+const MEMORY_SCHEMA = {
+  type: "object",
+  properties: {
+    summary: { type: "string" },
+    facts: { type: "array", items: { type: "string" } },
+  },
+  required: ["summary", "facts"],
+};
+
 /** Message provenance shown in the UI: did the guardrail verify it, fall back, or is it a fixed template? */
-export type Verification = "verified" | "fallback" | "template" | null;
+export type Verification = "verified" | "fallback" | "template" | "direct" | null;
 
 export interface CurrentPeriodView {
   period: string;
@@ -98,6 +113,8 @@ export interface AccountSnapshot {
   disputes: Dispute[];
   credits: Record<string, SqlStorageValue>[];
   memory: string[];
+  memorySummary: string;
+  llm: { calls: number; avoided: number };
   messages: Record<string, SqlStorageValue>[];
   audit: Record<string, SqlStorageValue>[];
   autoApproveLimitCents: number;
@@ -123,8 +140,9 @@ export class BillingAccount extends Agent<Env, AccountView> {
   /** On WebSocket connect, make sure the account exists and push a fresh snapshot. */
   async onConnect(_connection: Connection) {
     if (!/^acct_[a-z0-9]{6,24}$/.test(this.name)) return;
-    this.publish(this.name);
+    this.ensureSeeded(this.name);
     await this.ensureMetering();
+    this.publish(this.name);
   }
 
   /** Broadcast the latest snapshot to every connected browser. */
@@ -345,6 +363,8 @@ export class BillingAccount extends Agent<Env, AccountView> {
       disputes: this.disputes(),
       credits: this.db.exec("SELECT * FROM credits ORDER BY created_at DESC").toArray(),
       memory: this.memoryNotes(),
+      memorySummary: this.meta("memory_summary") ?? "",
+      llm: { calls: Number(this.meta("llm_calls") ?? 0), avoided: Number(this.meta("llm_avoided") ?? 0) },
       messages: this.db.exec("SELECT role, content, ts, verified FROM messages ORDER BY id DESC LIMIT 60").toArray().reverse(),
       audit: this.db.exec("SELECT ts, actor, event, detail FROM audit ORDER BY id DESC LIMIT 40").toArray(),
       autoApproveLimitCents: Number(this.env.AUTO_APPROVE_LIMIT_CENTS ?? 5000),
@@ -378,16 +398,74 @@ export class BillingAccount extends Agent<Env, AccountView> {
     this.db.exec("INSERT INTO messages (role, content, ts, verified) VALUES (?, ?, ?, ?)", role, content, now(), verified);
   }
 
-  private remember(notes: string[] | undefined) {
-    for (const raw of notes ?? []) {
-      const note = String(raw).trim().slice(0, 200);
-      if (note.length < 4) continue;
-      if (this.db.exec("SELECT 1 FROM memory WHERE note = ?", note).toArray().length) continue;
-      this.db.exec("INSERT INTO memory (note, ts) VALUES (?, ?)", note, now());
-      this.audit("copilot", "memory.saved", note);
+  private countLlm(kind: "calls" | "avoided", n = 1) {
+    const key = kind === "calls" ? "llm_calls" : "llm_avoided";
+    this.setMeta(key, String(Number(this.meta(key) ?? 0) + n));
+  }
+
+  // ---------------------------------------------------------------- memory
+
+  /**
+   * Conversation memory is built from the WHOLE chat, not per message:
+   * a rolling summary plus a short list of durable facts about the user.
+   * It is refreshed in batches (every 6 new messages) or immediately when the
+   * user shares something about themselves, so the LLM runs only when needed.
+   * The update runs as a scheduled Agent task, off the chat's critical path.
+   */
+  private maybeScheduleMemory(userText: string) {
+    const through = Number(this.meta("memory_through_id") ?? 0);
+    const pending = Number(this.db.exec("SELECT COUNT(*) AS n FROM messages WHERE id > ?", through).one().n);
+    const needed = pending >= 6 || SELF_DISCLOSURE.test(userText);
+    if (!needed || this.meta("memory_job")) return;
+    this.setMeta("memory_job", "scheduled");
+    void this.schedule(1, "summarizeMemory");
+  }
+
+  /** Scheduled callback: fold all messages since the last run into the summary + facts. */
+  async summarizeMemory() {
+    try {
+      const through = Number(this.meta("memory_through_id") ?? 0);
+      const rows = this.db.exec("SELECT id, role, content FROM messages WHERE id > ? ORDER BY id", through).toArray();
+      if (!rows.length) return;
+      const transcript = rows.map((r) => `${r.role === "user" ? "Customer" : "Copilot"}: ${String(r.content).slice(0, 600)}`).join("\n");
+      const previous = { summary: this.meta("memory_summary") ?? "", facts: this.memoryNotes() };
+      this.countLlm("calls");
+      const out = await generateJson<{ summary: string; facts: string[] }>(
+        this.env.AI,
+        [
+          {
+            role: "system",
+            content: `You maintain long-term memory for a billing support assistant across the whole conversation.
+Merge the PREVIOUS MEMORY with the NEW MESSAGES and return:
+- summary: at most 80 words covering what the customer asked about, what they care about, actions taken (disputes, budgets) and open questions.
+- facts: up to 8 short durable facts about the customer (role, team, preferences such as brevity, concerns, plans). Drop facts that are contradicted.
+Never include dollar amounts, quantities, dates or ids in either field; the billing system is the source of truth for numbers.`,
+          },
+          { role: "user", content: `PREVIOUS MEMORY:\n${JSON.stringify(previous)}\n\nNEW MESSAGES:\n${transcript}` },
+        ],
+        MEMORY_SCHEMA,
+        previous,
+      );
+      // Defense in depth: strip anything numeric that slipped through.
+      const clean = (x: string) => String(x).replace(/\$?\d[\d,.]*%?/g, "").replace(/\s{2,}/g, " ").trim();
+      const summary = clean(out.summary ?? "").slice(0, 700);
+      const facts = [...new Set((out.facts ?? []).map(clean).filter((f) => f.length >= 4))].slice(0, 8);
+      this.db.exec("DELETE FROM memory");
+      for (const f of facts) this.db.exec("INSERT OR IGNORE INTO memory (note, ts) VALUES (?, ?)", f.slice(0, 200), now());
+      this.setMeta("memory_summary", summary);
+      this.setMeta("memory_through_id", String(rows[rows.length - 1].id));
+      this.audit("copilot", "memory.updated", `Summarized ${rows.length} new messages; ${facts.length} facts on file`);
+    } finally {
+      this.db.exec("DELETE FROM meta WHERE key = 'memory_job'");
+      if (this.meta("account_id")) this.publish(this.accountId);
     }
-    // Keep memory bounded.
-    this.db.exec("DELETE FROM memory WHERE id NOT IN (SELECT id FROM memory ORDER BY id DESC LIMIT 20)");
+  }
+
+  private memoryContext(): string {
+    const summary = this.meta("memory_summary");
+    const facts = this.memoryNotes();
+    if (!summary && !facts.length) return "";
+    return `\nCONVERSATION MEMORY (from the whole chat so far):\n${summary ? `Summary: ${summary}\n` : ""}${facts.length ? `About the customer:\n- ${facts.join("\n- ")}` : ""}`;
   }
 
   // ---------------------------------------------------------------- chat
@@ -396,7 +474,7 @@ export class BillingAccount extends Agent<Env, AccountView> {
     this.ensureSeeded(accountId);
     const userText = text.trim().slice(0, 2000);
     const history = this.db
-      .exec("SELECT role, content FROM messages ORDER BY id DESC LIMIT 12")
+      .exec("SELECT role, content FROM messages ORDER BY id DESC LIMIT 8")
       .toArray()
       .reverse()
       .map((r) => ({ role: r.role as "user" | "assistant", content: String(r.content) }));
@@ -405,31 +483,44 @@ export class BillingAccount extends Agent<Env, AccountView> {
     const invoices = this.invoices();
     const facts = this.buildFacts(invoices);
 
-    // Step 1: route. The model picks an intent (a "tool"); code decides what that tool is allowed to do.
-    const decision = await generateJson<RouterDecision>(
-      this.env.AI,
-      [
-        {
-          role: "system",
-          content: `You route messages for a cloud billing support assistant. Classify the user's latest message.
+    // Step 1: route. Clear requests are routed by rules (no LLM); only ambiguous ones go to Llama 3.3.
+    const ruled = routeByRules(userText);
+    let decision: RouterDecision;
+    if (ruled) {
+      this.countLlm("avoided");
+      decision = { intent: ruled.intent, amount_dollars: ruled.amountDollars };
+    } else {
+      this.countLlm("calls");
+      decision = await generateJson<RouterDecision>(
+        this.env.AI,
+        [
+          {
+            role: "system",
+            content: `You route messages for a cloud billing support assistant. Classify the user's latest message.
 - explain_bill: questions about past invoices, charges, usage, why a bill changed, pricing.
 - open_dispute: the user disputes a charge, asks for a refund/credit, says they were overcharged or double-billed, or agrees to open a dispute you offered.
 - dispute_status: asks about an existing dispute, credit, or refund.
 - forecast: asks what the current month (${CURRENT_PERIOD}) will cost, month-to-date spend, or a projection.
 - compare_plans: asks whether another plan (e.g. Enterprise) would be cheaper, or what-if pricing.
 - set_budget: asks to set a budget, spending limit or alert. Put the amount in dollars in amount_dollars.
-- other: anything else.
-Valid invoice ids: ${invoices.map((i) => `${i.id} (${i.period})`).join(", ")}. Use the most recent invoice if unclear.
-"remember": durable facts about the user worth keeping for future conversations (their role, team, preferences, upcoming plans). Usually empty. Never store numbers from invoices.`,
-        },
-        ...history.slice(-4),
-        { role: "user", content: userText },
-      ],
-      ROUTER_SCHEMA,
-      { intent: "explain_bill" },
-    );
-    const intent: Intent = INTENTS.includes(decision.intent) ? decision.intent : "explain_bill";
-    this.remember(decision.remember);
+- other: anything else, including small talk, the user telling you about themselves, and requests for discounts or price changes (those are not disputes).
+Classify ONLY the latest message; earlier messages are context, not the request.
+Valid invoice ids: ${invoices.map((i) => `${i.id} (${i.period})`).join(", ")}. Use the most recent invoice if unclear.`,
+          },
+          ...history.slice(-2),
+          { role: "user", content: userText },
+        ],
+        ROUTER_SCHEMA,
+        { intent: "explain_bill" },
+      );
+    }
+    let intent: Intent = INTENTS.includes(decision.intent) ? decision.intent : "explain_bill";
+    // Actions need evidence in the user's own words. An LLM-routed dispute only opens if the
+    // message actually alleges a billing error; otherwise it is answered as a normal question.
+    if (!ruled && intent === "open_dispute" && !DISPUTE_EVIDENCE.test(userText)) {
+      this.audit("guardrail", "action.blocked", `Router chose open_dispute but the message does not allege a billing error: "${userText.slice(0, 120)}"`);
+      intent = "other";
+    }
 
     // Step 2: run the tool (deterministic, idempotent). Its output is appended to FACTS.
     let toolResult = "";
@@ -460,9 +551,20 @@ Valid invoice ids: ${invoices.map((i) => `${i.id} (${i.period})`).join(", ")}. U
       }
     }
 
-    // Step 3: answer, grounded only in computed facts, then verify the numbers.
-    const memory = this.memoryNotes();
-    const memoryText = memory.length ? `\nWHAT YOU REMEMBER ABOUT THIS USER:\n- ${memory.join("\n- ")}` : "";
+    // Step 3a: answers fully determined by the billing system are written from templates: no LLM call.
+    if (DIRECT_INTENTS.includes(intent)) {
+      const direct = this.directAnswer(intent, openedDispute);
+      if (direct) {
+        this.countLlm("avoided");
+        this.addMessage("assistant", direct, "direct");
+        this.maybeScheduleMemory(userText);
+        this.publish(accountId);
+        return { reply: direct, intent, verified: "direct" as Verification, retried: false, llmUsed: !ruled, disputeId: openedDispute?.id ?? null };
+      }
+    }
+
+    // Step 3b: explanations need language: Llama 3.3 answers from computed facts, then the numbers are verified.
+    const memoryText = this.memoryContext();
     const system = `You are Billing Copilot, a concise, friendly assistant that explains a Cloudflare customer's bill.
 Rules:
 - Use ONLY numbers that appear in FACTS or TOOL RESULT, written exactly as they appear there. Never calculate, round, estimate or invent amounts, dates, percentages or quantities.
@@ -476,13 +578,16 @@ ${facts}
 ${toolResult ? `\nTOOL RESULT (${intent}):\n${toolResult}` : ""}${memoryText}`;
     const convo: ChatMessage[] = [{ role: "system", content: system }, ...history, { role: "user", content: userText }];
 
-    const sources = [facts, toolResult, memoryText, userText];
+    // Memory is deliberately NOT a grounding source: numbers must come from the billing engine.
+    const sources = [facts, toolResult, userText];
+    this.countLlm("calls");
     let reply = await generateText(this.env.AI, convo);
     let check = checkGrounding(reply, ...sources);
     let verified: Verification = "verified";
     let retried = false;
     if (!check.ok) {
       retried = true;
+      this.countLlm("calls");
       this.audit("guardrail", "reply.ungrounded", `Numbers not in billing data: ${check.ungrounded.join(", ")}. Regenerating.`);
       reply = await generateText(this.env.AI, [
         ...convo,
@@ -498,8 +603,51 @@ ${toolResult ? `\nTOOL RESULT (${intent}):\n${toolResult}` : ""}${memoryText}`;
     }
 
     this.addMessage("assistant", reply, verified);
+    this.maybeScheduleMemory(userText);
     this.publish(accountId);
-    return { reply, intent, verified, retried, disputeId: openedDispute?.id ?? null };
+    return { reply, intent, verified, retried, llmUsed: true, disputeId: openedDispute?.id ?? null };
+  }
+
+  /** Template answers for intents the billing system can answer exactly. Returns null to defer to the LLM. */
+  private directAnswer(intent: Intent, opened: Dispute | undefined): string | null {
+    const brief = this.memoryNotes().some((f) => /brief|short|concise/i.test(f));
+    if (intent === "open_dispute") {
+      if (opened) {
+        return `I've opened dispute **${opened.id}** for invoice **${opened.invoiceId}**. An automated investigation is re-rating the invoice from your raw metering data${brief ? "." : ", and a finance reviewer approves any larger credit."} You can follow each step in the Disputes panel, and I'll post the outcome here.`;
+      }
+      const open = this.disputes().find((d) => !TERMINAL.includes(d.status));
+      return open ? `Dispute **${open.id}** for **${open.invoiceId}** is already open (${open.status.replace(/_/g, " ")}), so I didn't open a duplicate. I'll post the outcome here.` : null;
+    }
+    if (intent === "dispute_status") {
+      const d = this.disputes()[0];
+      if (!d) return "You don't have any disputes. If a charge looks wrong, tell me and I'll open one.";
+      const status: Record<DisputeStatus, string> = {
+        investigating: "is being investigated: the invoice is being re-rated from raw metering data",
+        pending_approval: `found an overcharge of **${formatCents(d.reconciliation?.overchargeCents ?? 0)}** and is waiting for a finance reviewer to approve the credit`,
+        credited: `is resolved: a credit of **${formatCents(d.creditCents ?? 0)}** was applied`,
+        no_error_found: "is closed: re-rating matched the invoice, so no billing error was found",
+        rejected: "is closed: finance declined the credit",
+        expired: "was escalated to billing operations after no decision within 7 days",
+        failed: "hit an error and was escalated to billing operations",
+      };
+      return `Dispute **${d.id}** on **${d.invoiceId}** ${status[d.status]}.${d.resolution && !brief ? ` ${d.resolution}` : ""}`;
+    }
+    if (intent === "set_budget") {
+      const b = this.budgetCents();
+      if (b === null) return "What monthly amount should I set as your budget?";
+      const f = this.currentForecast();
+      return `Done: your monthly budget is **${formatCents(b)}**. I'll alert you once each when ${f.period} is projected to go over it and when actual charges reach 80% and 100%. Right now: **${formatCents(f.toDate.totalCents)}** so far, projected **${formatCents(f.projected.totalCents)}** at month-end.`;
+    }
+    if (intent === "forecast") {
+      const f = this.currentForecast();
+      const b = this.budgetCents();
+      const top = f.projected.lines.filter((l) => l.amountCents > 0).sort((x, y) => y.amountCents - x.amountCents).slice(0, 3);
+      const head = `**${f.period}** is projected to close at **${formatCents(f.projected.totalCents)}** (likely range ${formatCents(f.low.totalCents)}–${formatCents(f.high.totalCents)}), based on the last 7 days of usage. So far: **${formatCents(f.toDate.totalCents)}**, metered through ${f.throughDate} with ${f.daysRemaining} days left.`;
+      const budget = b === null ? "" : `\n\nThat is **${f.projected.totalCents > b ? "over" : "within"}** your ${formatCents(b)} budget.`;
+      if (brief) return head + budget;
+      return `${head}\n\n${top.map((l) => `- ${l.description}: ${formatCents(l.amountCents)}`).join("\n")}${budget}`;
+    }
+    return null;
   }
 
   /** Deterministic answer used when the model can't produce a verifiable one. */

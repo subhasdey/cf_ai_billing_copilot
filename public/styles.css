@@ -8,7 +8,7 @@
     --user: #ececee; --user-ink: #131314; --chip: #26262a; --ok: #4cc27f; --warn: #e0a030; --bad: #ff6b5e; }
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; overflow-x: hidden; }
 body { background: var(--bg); color: var(--ink); font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
 code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 button { font: inherit; cursor: pointer; border: 0; border-radius: 8px; padding: 8px 14px; background: var(--accent); color: var(--accent-ink); }
@@ -24,7 +24,7 @@ button:disabled { opacity: .5; cursor: default; }
 .layout { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 420px; min-height: 0; }
 .chat { display: flex; flex-direction: column; min-height: 0; padding: 16px 20px; gap: 10px; }
 .log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-bottom: 8px; }
-.msg { max-width: 78%; padding: 10px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); white-space: normal; }
+.msg { overflow-wrap: anywhere; max-width: 78%; padding: 10px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); white-space: normal; }
 .msg p { margin: 0 0 6px; } .msg p:last-child { margin: 0; }
 .msg ul { margin: 4px 0; padding-left: 18px; }
 .msg.user { align-self: flex-end; background: var(--user); color: var(--user-ink); border-color: transparent; }
@@ -54,7 +54,8 @@ td { padding: 3px 0; border-top: 1px solid var(--line); } td:last-child { text-a
 .steps li::before { content: "○"; position: absolute; left: 2px; }
 .steps li.done { color: var(--ink); } .steps li.done::before { content: "●"; color: var(--ok); }
 .steps li.active { color: var(--warn); } .steps li.active::before { content: "◐"; color: var(--warn); }
-.memo { white-space: pre-wrap; font-size: 13px; background: var(--chip); padding: 8px 10px; border-radius: 8px; margin: 8px 0; }
+.memo p { margin: 0 0 4px; } .memo p:last-child { margin: 0; }
+.memo { overflow-wrap: anywhere; font-size: 13px; background: var(--chip); padding: 8px 10px; border-radius: 8px; margin: 8px 0; }
 .approve { display: flex; gap: 8px; margin-top: 8px; }
 .approve .reject { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
 .prov { font-size: 11px; margin-top: 6px; color: var(--muted); }
@@ -67,13 +68,16 @@ td { padding: 3px 0; border-top: 1px solid var(--line); } td:last-child { text-a
 .meter .budget { background: var(--bad); }
 b.over { color: var(--bad); }
 button.small { font-size: 12px; padding: 4px 10px; margin-top: 8px; }
+.memory li.summary { list-style: none; margin-left: -18px; margin-bottom: 6px; color: var(--ink); }
 .memory { padding-left: 18px; margin: 0; font-size: 13px; }
 .audit { list-style: none; padding: 0; margin: 0; font-size: 12px; }
 .audit li { padding: 4px 0; border-top: 1px solid var(--line); }
 .audit b { font-weight: 600; }
 
 @media (max-width: 860px) {
-  .layout { grid-template-columns: 1fr; }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .top { padding: 10px 16px; }
+  .tag { display: none; }
   .panel { border-left: 0; border-top: 1px solid var(--line); }
   .chat { padding: 12px 16px; min-height: 70vh; }
   .msg { max-width: 92%; }

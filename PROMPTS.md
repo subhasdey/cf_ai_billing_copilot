@@ -63,6 +63,36 @@ Evals and manual review caught an attribution error. The plan comparison cited t
 
 The README was rewritten as full documentation: problem, capabilities, architecture and request lifecycle, design principles, feature deep dives, demo script, testing and evals, API reference, data model and roadmap.
 
+**Prompt 10**
+> how do you rate now
+
+**Prompt 11**
+> how do i improve *[pasted the assistant's list of remaining weaknesses]*
+
+The assistant took headless-Chrome screenshots of the live UI, which it had previously only tested through the API. They showed two bugs, both fixed: the metering status read "paused" on first load (state was pushed before the scheduler started), and the finance memo rendered raw markdown. A third apparent bug, mobile overflow, turned out to be a screenshot artifact: headless Chrome on Mac has a 500px minimum viewport, which the assistant measured to confirm.
+
+**Prompt 12** (mid-task)
+> can you change memory from all discussion in chat and use LLM only when needed
+
+- **Memory** now comes from the whole conversation: a rolling summary plus durable facts, refreshed by a scheduled Agent task only when needed (6+ new messages, or the user shares something about themselves). Numbers are kept out of memory.
+- **The LLM is used only when needed:** rules-first routing (`src/router.ts`, unit tested), template answers for intents the billing system can answer exactly, and Llama 3.3 reserved for explanation and ambiguous messages. On the eval set, 6 of 12 conversations finish without an LLM-written answer.
+- **Evals caught a new risk this created.** With template answers, a router mistake takes a real action. "Give me a 50% discount" was routed as a dispute and opened one, and "I'm the finance admin" was routed as a dispute right after one. Fix: LLM-routed disputes now require the user's own words to allege a billing error (blocked cases are audit-logged); the router sees less history; both cases became regression evals.
+
+Router prompt addition:
+```
+- other: anything else, including small talk, the user telling you about themselves, and requests for discounts or price changes (those are not disputes).
+Classify ONLY the latest message; earlier messages are context, not the request.
+```
+
+Memory summarizer prompt (`src/account.ts`, JSON mode):
+```
+You maintain long-term memory for a billing support assistant across the whole conversation.
+Merge the PREVIOUS MEMORY with the NEW MESSAGES and return:
+- summary: at most 80 words covering what the customer asked about, what they care about, actions taken (disputes, budgets) and open questions.
+- facts: up to 8 short durable facts about the customer (role, team, preferences such as brevity, concerns, plans). Drop facts that are contradicted.
+Never include dollar amounts, quantities, dates or ids in either field; the billing system is the source of truth for numbers.
+```
+
 The full raw transcript of the Claude Code session is available on request.
 
 ## 3. Runtime prompts (sent to Llama 3.3 by the app)
@@ -78,9 +108,8 @@ You route messages for a cloud billing support assistant. Classify the user's la
 - set_budget: asks to set a budget, spending limit or alert. Put the amount in dollars in amount_dollars.
 - other: anything else.
 Valid invoice ids: <ids>. Use the most recent invoice if unclear.
-"remember": durable facts about the user worth keeping for future conversations (their role, team, preferences, upcoming plans). Usually empty. Never store numbers from invoices.
 ```
-Output schema: `{ intent, invoice_id?, dispute_reason?, amount_dollars?, remember?: string[] }`
+Output schema: `{ intent, invoice_id?, dispute_reason?, amount_dollars? }`. (Memory extraction moved out of the router into the whole-conversation summarizer below.) The router only runs when the rules in `src/router.ts` don't match.
 
 ### Grounded answer (`src/account.ts`)
 ```

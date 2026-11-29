@@ -105,7 +105,7 @@ The `Co-Authored-By` trailers were removed from history (force-pushed); AI use r
 > check now
 
 A full end-to-end test against the live deployment found three issues the unit tests and earlier evals had not:
-- **Disputes stuck.** The workflow's first step failed with "Unknown dispute" and retried forever. Diagnosis went by ruling things out: the instance input was correct; the SDK lookup is plain `idFromName`; and newly deployed diagnostics never appeared in the error. Together these pointed to the Workflow registration running a stale copy of the code after rapid redeploys. Fixed by re-registering the workflow under a new name.
+- **Disputes stuck.** The workflow's first step failed with "Unknown dispute" and retried forever. Diagnosis went by ruling things out: the instance input was correct; the SDK lookup is plain `idFromName`; and newly deployed diagnostics never appeared in the error. Together these pointed to stale code. The renamed workflow worked only until the next push; the real cause was later found to be a duplicate Worker (see Prompt 19).
 - **Requests hanging for minutes.** Timing each request type isolated it to LLM-routed messages: Workers AI JSON mode stalled on "Hello there". Fixed with deadlines on every LLM call and fixed-answer fallbacks.
 - **Plan comparison citing the issued invoice** instead of the like-for-like figure. This regressed despite the earlier rewording, so it is now answered from a template. Self-introductions also get a fixed acknowledgment.
 
@@ -123,6 +123,11 @@ The result is `docs/TRUST_LAYER.md`, a design that consolidates the existing saf
 - kill switch and SLOs
 - SOX/SOC 2 mapping
 - a three-phase rollout with owners
+
+**Prompt 19**
+> just ensure it works and hosted in cloudflare
+
+Redeploying from the committed code and re-running every check surfaced a deploy warning: the dispute workflow "belongs to a different worker", `cf-ai-billing-copilot-1`. That was the **real root cause** of the earlier stuck disputes, which had been wrongly blamed on a stale registration. Connecting the GitHub repo to Cloudflare created a second Worker that redeployed on every push and took over the account-wide workflow name, so disputes ran against that Worker's separate data. With my approval, the duplicate Worker was deleted, leaving one deployment path. The dispute flow and all checks were re-verified on the live site.
 
 The full raw transcript of the Claude Code session is available on request.
 

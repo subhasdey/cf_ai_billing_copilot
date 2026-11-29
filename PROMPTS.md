@@ -111,6 +111,19 @@ A full end-to-end test against the live deployment found three issues the unit t
 
 Result: 12/12 evals passing live, 9 of 12 without an LLM-written answer. Full dispute → approval → credit flow verified on the live site.
 
+**Prompt 18**
+> can you design a trust layer ?
+
+The result is `docs/TRUST_LAYER.md`, a design that consolidates the existing safeguards into one explicit, reusable layer. It covers:
+- trust questions for Finance, Security, Audit and the customer
+- a 13-risk threat model
+- a six-stage architecture
+- built/partial/proposed status per control
+- policy-as-data, trust receipts and a hash-chained audit
+- kill switch and SLOs
+- SOX/SOC 2 mapping
+- a three-phase rollout with owners
+
 The full raw transcript of the Claude Code session is available on request.
 
 ## 3. Runtime prompts (sent to Llama 3.3 by the app)

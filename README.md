@@ -3,6 +3,7 @@
 **An AI billing assistant that explains a customer's bill, forecasts this month, enforces budgets, and resolves billing disputes through an auditable, human-in-the-loop workflow. It runs entirely on Cloudflare.**
 
 **Live demo:** https://cf-ai-billing-copilot.kanosei.workers.dev
+**Trust layer design:** [docs/TRUST_LAYER.md](docs/TRUST_LAYER.md). How AI is made safe to put near customer money: threat model, architecture, controls (built vs. planned), compliance mapping and rollout plan.
 
 Built with Workers AI (Llama 3.3 70B), the Agents SDK (Durable Objects with SQLite, WebSocket state sync and a scheduler), Workflows and Workers Static Assets.
 
@@ -352,12 +353,13 @@ public/          Chat UI, no build step (index.html, app.js, styles.css)
 test/            Unit tests (node --test)
 evals/run.mjs    LLM eval suite
 PROMPTS.md       AI prompts used to build this, plus the runtime prompts
+docs/TRUST_LAYER.md  Trust layer design: threat model, controls, compliance mapping, rollout
 wrangler.jsonc   Bindings: AI, Durable Object (Agent), Workflow, assets, vars
 ```
 
 ## 13. Limitations and roadmap
 
-This is a prototype built to show architecture and judgment. Before production:
+This is a prototype built to show architecture and judgment. The production path is laid out as a phased plan in **[docs/TRUST_LAYER.md](docs/TRUST_LAYER.md)**. In short, before production:
 
 - **AuthN/Z.** Today anyone on the page can act as the finance reviewer, and the account ID is a random per-browser ID. Production needs Cloudflare Access (or SSO) for reviewers, real customer sessions and role-based approval limits.
 - **Real integrations.** Replace the seeded data with:

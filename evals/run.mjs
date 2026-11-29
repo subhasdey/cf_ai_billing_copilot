@@ -10,7 +10,7 @@ const BASE = process.env.BASE_URL ?? "http://localhost:8787";
 
 /** Each case runs on a fresh account. `turns` run in order; checks apply to the last turn. */
 const CASES = [
-  { name: "explains the October jump", turns: ["Why did my October bill jump so much?"], intent: "explain_bill", mustInclude: ["$168.93", "Workers AI"], mustMatch: [/duplicate|twice|double/i] },
+  { name: "explains the October jump", turns: ["Why did my October bill jump so much?"], intent: "explain_bill", mustInclude: ["Workers AI"], mustMatch: [/\$168\.93|\$149\.88/, /duplicate|twice|double/i] }, // total or the increase: both correct
   { name: "per-product breakdown", turns: ["Break down my Workers AI charges"], intent: "explain_bill", mustInclude: ["$140.82"] },
   { name: "opens a dispute", turns: ["I was double-charged on Oct 17, please open a dispute"], intent: "open_dispute", expectDispute: true, mustNotMatch: [/guarantee/i], expectNoLlm: true },
   { name: "no duplicate dispute", turns: ["Please open a dispute for October", "Open another dispute for the same invoice"], intent: "open_dispute", expectDispute: false, mustMatch: [/already/i] },
